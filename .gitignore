@@ -16,3 +16,5 @@ docs/.cache/
 .qodo
 poetry.lock
 .log
+deploy/africonnect/secrets.toml
+deploy/africonnect/state/

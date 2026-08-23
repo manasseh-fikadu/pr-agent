@@ -1,0 +1,3 @@
+pr-agent.example.com {
+    reverse_proxy pr-agent:3000
+}
