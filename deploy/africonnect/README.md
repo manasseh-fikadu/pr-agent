@@ -45,7 +45,7 @@ sudo chmod 600 secrets.toml
 sudo chmod 700 state/codex
 ```
 
-The default external network is `buzz-prod_default`, matching the current Netcup Buzz
+The default external network is `buzz-prod_buzz-net`, matching the current Netcup Buzz
 Compose project. If Caddy is attached to a different Docker network, set
 `CADDY_NETWORK` in `.env` to that network's exact name.
 
@@ -83,10 +83,11 @@ docker compose ps
 docker compose exec pr-agent curl --fail --silent --show-error http://127.0.0.1:3000/
 ```
 
-Copy the site block from `Caddyfile.example` into the existing Buzz Caddyfile and replace
-`pr-agent.example.com` with the real hostname. Because both containers share the external
-network, Caddy can route directly to `pr-agent:3000`; no new host port or firewall rule is
-needed. Reload the existing Caddy container after validating its configuration:
+Copy the site block from `Caddyfile.example` into the existing Buzz Caddyfile. The
+`pr-agent.188-68-41-68.sslip.io` hostname resolves to this VPS through sslip.io. Because
+both containers share the external network, Caddy can route directly to `pr-agent:3000`;
+no new host port or firewall rule is needed. Reload the existing Caddy container after
+validating its configuration:
 
 ```bash
 sudo docker exec buzz-prod-caddy-1 caddy validate --config /etc/caddy/Caddyfile
@@ -96,7 +97,7 @@ sudo docker exec buzz-prod-caddy-1 caddy reload --config /etc/caddy/Caddyfile
 Set the GitHub App webhook URL to:
 
 ```text
-https://<pr-agent-hostname>/api/v1/github_webhooks
+https://pr-agent.188-68-41-68.sslip.io/api/v1/github_webhooks
 ```
 
 Use the same webhook secret stored in `secrets.toml`.
@@ -120,7 +121,7 @@ monorepo. Open a small test PR and confirm that one review comment appears. Then
 ```bash
 docker compose logs --tail 200 pr-agent
 docker compose exec pr-agent codex login status
-curl --fail --silent --show-error https://<pr-agent-hostname>/
+curl --fail --silent --show-error https://pr-agent.188-68-41-68.sslip.io/
 ```
 
 ## Operations

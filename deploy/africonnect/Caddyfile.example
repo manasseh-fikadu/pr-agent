@@ -1,3 +1,3 @@
-pr-agent.example.com {
+pr-agent.188-68-41-68.sslip.io {
     reverse_proxy pr-agent:3000
 }

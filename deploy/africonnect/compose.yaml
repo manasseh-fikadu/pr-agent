@@ -38,4 +38,4 @@ services:
 networks:
   caddy:
     external: true
-    name: ${CADDY_NETWORK:-buzz-prod_default}
+    name: ${CADDY_NETWORK:-buzz-prod_buzz-net}
