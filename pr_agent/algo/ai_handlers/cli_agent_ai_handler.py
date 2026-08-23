@@ -26,7 +26,13 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import asynccontextmanager
 from typing import Optional, Tuple
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - fcntl is available on the supported Linux deployment
+    fcntl = None
 
 from tenacity import (retry, retry_if_exception_type,
                       retry_if_not_exception_type, stop_after_attempt,
@@ -42,6 +48,29 @@ SUPPORTED_BACKENDS = ("claude", "codex")
 
 DEFAULT_TIMEOUT_SECONDS = 600
 CLI_AGENT_RETRIES = 2
+
+# Only retain values needed to find the executable, locate the CLI's persisted login,
+# and reach its provider. In particular, never forward the webhook server's GitHub App
+# private key, webhook secret, provider API keys, or arbitrary deployment variables.
+_COMMON_SUBPROCESS_ENV = (
+    "ALL_PROXY", "COMSPEC", "CURL_CA_BUNDLE", "HOME", "HTTP_PROXY", "HTTPS_PROXY",
+    "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "NO_PROXY", "NODE_EXTRA_CA_CERTS",
+    "PATH", "PATHEXT", "REQUESTS_CA_BUNDLE", "SSL_CERT_DIR", "SSL_CERT_FILE",
+    "SystemRoot", "TEMP", "TMP", "TMPDIR", "USER", "WINDIR",
+    "all_proxy", "http_proxy", "https_proxy", "no_proxy",
+)
+_BACKEND_SUBPROCESS_ENV = {
+    "claude": ("CLAUDE_CONFIG_DIR",),
+    "codex": ("CODEX_CA_CERTIFICATE", "CODEX_HOME"),
+}
+
+_CODEX_CONFIG_OVERRIDES = (
+    'web_search="disabled"',
+    "tools.web_search=false",
+    'shell_environment_policy.inherit="none"',
+    "shell_environment_policy.ignore_default_excludes=false",
+    "features.skill_mcp_dependency_install=false",
+)
 
 # Tools are disabled rather than merely unpermitted: an agent that decides to grep the
 # filesystem mid-review burns wall-clock and can only find context the prompt already has.
@@ -129,12 +158,49 @@ def _resolve_binary(backend: str) -> str:
     return resolved
 
 
-def _extra_args() -> list:
-    """Caller-supplied passthrough flags, appended after ours so they can override."""
-    extra = _settings_value("EXTRA_ARGS", []) or []
-    if isinstance(extra, str):
-        extra = extra.split()
-    return [str(a) for a in extra]
+def _subprocess_env(backend: str) -> dict:
+    """Minimal environment for a logged-in CLI process.
+
+    PR text is untrusted model input. The model therefore must not run in a process
+    that inherited the webhook server's credentials, even when its tools are disabled.
+    Subscription login remains available through HOME plus the backend's config path.
+    """
+    if backend not in _BACKEND_SUBPROCESS_ENV:
+        raise CliAgentConfigError(
+            f"Unsupported CLI backend '{backend}'. Supported: {', '.join(SUPPORTED_BACKENDS)}"
+        )
+    allowed = _COMMON_SUBPROCESS_ENV + _BACKEND_SUBPROCESS_ENV[backend]
+    return {key: os.environ[key] for key in allowed if key in os.environ}
+
+
+@asynccontextmanager
+async def _invocation_lock():
+    """Optionally serialize CLI calls across all gunicorn workers in one container."""
+    lock_file = str(_settings_value("LOCK_FILE", "") or "").strip()
+    if not lock_file:
+        yield
+        return
+    if fcntl is None:
+        raise CliAgentConfigError("cli_agent.lock_file requires a platform with fcntl file locking")
+
+    try:
+        lock_fd = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as e:
+        raise CliAgentConfigError(f"Unable to open cli_agent.lock_file '{lock_file}': {e}") from e
+
+    acquired = False
+    try:
+        while not acquired:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                await asyncio.sleep(0.1)
+        yield
+    finally:
+        if acquired:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
 
 
 def _claude_argv(binary: str, model: Optional[str], system: str) -> list:
@@ -160,7 +226,7 @@ def _claude_argv(binary: str, model: Optional[str], system: str) -> list:
     ]
     if model:
         argv += ["--model", model]
-    return argv + _extra_args()
+    return argv
 
 
 def _codex_argv(binary: str, model: Optional[str], out_file: str) -> list:
@@ -170,12 +236,11 @@ def _codex_argv(binary: str, model: Optional[str], out_file: str) -> list:
     --output-last-message is used instead of parsing --json JSONL: it yields exactly the
     final assistant message, with no event-schema coupling.
 
-    --ignore-user-config is the counterpart to claude's --safe-mode: it keeps runs hermetic
-    rather than inheriting whatever ~/.codex/config.toml pins for interactive use (a model
-    the account cannot serve there fails every PR-Agent call here). Auth still resolves via
-    CODEX_HOME, so the CLI's own login is unaffected. Set
-    cli_agent.codex_ignore_user_config=false to keep that config, e.g. when it defines a
-    custom provider endpoint.
+    User configuration and rules are always ignored, while auth still resolves through
+    CODEX_HOME. Shell execution and web search are disabled in configuration as well as in
+    the prompt; the read-only sandbox and empty working directory remain defense in depth.
+    Strict config parsing makes a future incompatible Codex release fail closed instead of
+    silently dropping a restriction.
     """
     argv = [
         binary,
@@ -183,14 +248,19 @@ def _codex_argv(binary: str, model: Optional[str], out_file: str) -> list:
         "--sandbox", "read-only",
         "--skip-git-repo-check",
         "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--strict-config",
+        "--disable", "shell_tool",
+        "--disable", "unified_exec",
         "--color", "never",
         "--output-last-message", out_file,
     ]
-    if _settings_value("CODEX_IGNORE_USER_CONFIG", True):
-        argv.append("--ignore-user-config")
+    for override in _CODEX_CONFIG_OVERRIDES:
+        argv += ["-c", override]
     if model:
         argv += ["--model", model]
-    return argv + _extra_args() + ["-"]
+    return argv + ["-"]
 
 
 def _unwrap_structured_output(text: str) -> str:
@@ -304,7 +374,7 @@ class CliAgentAIHandler(BaseAiHandler):
 
     async def _run_claude(self, binary, sub_model, system, user):
         argv = _claude_argv(binary, sub_model, system)
-        stdout, _ = await self._exec(argv, stdin_text=user)
+        stdout, _ = await self._exec(argv, stdin_text=user, backend="claude")
         return _parse_claude_output(stdout)
 
     async def _run_codex(self, binary, sub_model, system, user):
@@ -313,7 +383,7 @@ class CliAgentAIHandler(BaseAiHandler):
         with tempfile.TemporaryDirectory(prefix="pr-agent-codex-") as tmpdir:
             out_file = os.path.join(tmpdir, "last_message.txt")
             argv = _codex_argv(binary, sub_model, out_file)
-            stdout, _ = await self._exec(argv, stdin_text=prompt, cwd=tmpdir)
+            stdout, _ = await self._exec(argv, stdin_text=prompt, backend="codex", cwd=tmpdir)
             try:
                 with open(out_file, "r", encoding="utf-8") as fh:
                     text = fh.read()
@@ -328,7 +398,7 @@ class CliAgentAIHandler(BaseAiHandler):
         # token lines when they stay at zero, so an empty dict is the honest value.
         return text, "stop", {}
 
-    async def _exec(self, argv: list, stdin_text: str, cwd: Optional[str] = None):
+    async def _exec(self, argv: list, stdin_text: str, backend: str, cwd: Optional[str] = None):
         """Run argv to completion with stdin_text on stdin. Returns (stdout, stderr) as str.
 
         An empty temp cwd is the default so the agent never has the user's repo (or its
@@ -338,37 +408,38 @@ class CliAgentAIHandler(BaseAiHandler):
         tmpdir = tempfile.TemporaryDirectory(prefix="pr-agent-cli-") if owns_tmpdir else None
         workdir = tmpdir.name if owns_tmpdir else cwd
         try:
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *argv,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    cwd=workdir,
-                    env=os.environ.copy(),
-                )
-            except OSError as e:
-                raise CliAgentConfigError(f"Failed to start {argv[0]}: {e}") from e
+            async with _invocation_lock():
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        *argv,
+                        stdin=asyncio.subprocess.PIPE,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                        cwd=workdir,
+                        env=_subprocess_env(backend),
+                    )
+                except OSError as e:
+                    raise CliAgentConfigError(f"Failed to start {argv[0]}: {e}") from e
 
-            try:
-                stdout_b, stderr_b = await asyncio.wait_for(
-                    proc.communicate(stdin_text.encode("utf-8")), timeout=self.timeout_seconds
-                )
-            except asyncio.TimeoutError as e:
-                proc.kill()
-                await proc.wait()
-                raise CliAgentError(
-                    f"{argv[0]} timed out after {self.timeout_seconds}s "
-                    f"(raise cli_agent.timeout_seconds if the model needs longer)"
-                ) from e
+                try:
+                    stdout_b, stderr_b = await asyncio.wait_for(
+                        proc.communicate(stdin_text.encode("utf-8")), timeout=self.timeout_seconds
+                    )
+                except asyncio.TimeoutError as e:
+                    proc.kill()
+                    await proc.wait()
+                    raise CliAgentError(
+                        f"{argv[0]} timed out after {self.timeout_seconds}s "
+                        f"(raise cli_agent.timeout_seconds if the model needs longer)"
+                    ) from e
 
-            stdout = stdout_b.decode("utf-8", errors="replace")
-            stderr = stderr_b.decode("utf-8", errors="replace")
-            if proc.returncode != 0:
-                raise CliAgentError(
-                    f"{argv[0]} exited with code {proc.returncode}: {_diagnostic_tail(stderr)}"
-                )
-            return stdout, stderr
+                stdout = stdout_b.decode("utf-8", errors="replace")
+                stderr = stderr_b.decode("utf-8", errors="replace")
+                if proc.returncode != 0:
+                    raise CliAgentError(
+                        f"{argv[0]} exited with code {proc.returncode}: {_diagnostic_tail(stderr)}"
+                    )
+                return stdout, stderr
         finally:
             if tmpdir is not None:
                 tmpdir.cleanup()

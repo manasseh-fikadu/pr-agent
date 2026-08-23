@@ -109,14 +109,15 @@ Optional knobs:
 claude_binary = "claude" # or an absolute path
 codex_binary = "codex"
 timeout_seconds = 600 # per-call wall-clock cap
-codex_ignore_user_config = true # ignore ~/.codex/config.toml; set false to keep a custom provider defined there
-extra_args = [] # extra flags passed to the CLI, e.g. ["--effort", "high"]
+lock_file = "" # optional file lock shared by server workers; e.g. "/tmp/pr-agent-cli.lock"
 unwrap_structured_output = true # recover a fenced YAML/JSON answer if the model wraps it in prose
 ```
 
 Notes and limitations:
 
-- Each call runs the CLI as a one-shot subprocess in an empty temp directory, with its agentic features switched off (`claude --safe-mode` with tools disallowed; `codex exec --sandbox read-only`). The agent does not read your repository — PR-Agent supplies the whole diff in the prompt, exactly as it does for an API model.
+- Each call runs the CLI as a one-shot subprocess in an empty temp directory. Claude uses safe mode with its tools disallowed. Codex ignores user configuration and rules, disables shell execution and web search, and retains a read-only sandbox as defense in depth. These restrictions cannot be replaced with passthrough flags.
+- The child receives only the environment needed for the executable, the CLI's persisted subscription login, proxies, and certificate trust. Git-provider credentials and API-key environment variables are deliberately not inherited. Use the normal API handlers instead if a backend requires an API key from the environment.
+- The agent does not read your repository — PR-Agent supplies the whole diff in the prompt, exactly as it does for an API model.
 - Latency is higher than a direct API call, and `temperature` is ignored because neither CLI exposes it.
 - Token usage is reported for `claude` only; `codex` does not expose per-call usage on this path, so `/review` run-details lines that depend on it are omitted.
 - Images (`img_path`) are not supported and are ignored with a warning.

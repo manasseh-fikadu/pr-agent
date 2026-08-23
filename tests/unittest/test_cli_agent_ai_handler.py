@@ -1,12 +1,14 @@
+import asyncio
 import json
-from unittest.mock import patch
+import os
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from pr_agent.algo.ai_handlers.cli_agent_ai_handler import (
     CliAgentAIHandler, CliAgentConfigError, CliAgentError, _claude_argv,
-    _codex_argv, _diagnostic_tail, _parse_claude_output,
-    _unwrap_structured_output, parse_cli_model)
+    _codex_argv, _diagnostic_tail, _invocation_lock, _parse_claude_output,
+    _subprocess_env, _unwrap_structured_output, parse_cli_model)
 from pr_agent.algo.ai_handlers.handler_factory import get_ai_handler_class
 from pr_agent.config_loader import get_settings
 
@@ -59,20 +61,108 @@ class TestArgv:
     def test_codex_argv_ignores_user_config_by_default(self):
         assert "--ignore-user-config" in _codex_argv("/usr/bin/codex", None, "/tmp/o")
 
-    def test_codex_argv_can_keep_user_config(self):
+    def test_codex_argv_disables_ambient_rules_and_tools(self):
+        argv = _codex_argv("/usr/bin/codex", None, "/tmp/o")
+        config_overrides = [argv[index + 1] for index, value in enumerate(argv) if value == "-c"]
+        disabled_features = [argv[index + 1] for index, value in enumerate(argv) if value == "--disable"]
+
+        assert "--ignore-rules" in argv
+        assert "--strict-config" in argv
+        assert {"shell_tool", "unified_exec"}.issubset(disabled_features)
+        assert 'web_search="disabled"' in config_overrides
+        assert "tools.web_search=false" in config_overrides
+        assert 'shell_environment_policy.inherit="none"' in config_overrides
+        assert "shell_environment_policy.ignore_default_excludes=false" in config_overrides
+        assert "features.skill_mcp_dependency_install=false" in config_overrides
+
+    def test_legacy_passthrough_settings_cannot_weaken_restrictions(self):
         get_settings().set("CLI_AGENT.CODEX_IGNORE_USER_CONFIG", False)
+        get_settings().set("CLI_AGENT.EXTRA_ARGS", ["--dangerously-bypass-approvals-and-sandbox"])
         try:
-            assert "--ignore-user-config" not in _codex_argv("/usr/bin/codex", None, "/tmp/o")
+            codex_argv = _codex_argv("/usr/bin/codex", None, "/tmp/o")
+            claude_argv = _claude_argv("/usr/bin/claude", None, "S")
+            assert "--ignore-user-config" in codex_argv
+            assert "--dangerously-bypass-approvals-and-sandbox" not in codex_argv
+            assert "--dangerously-bypass-approvals-and-sandbox" not in claude_argv
         finally:
             get_settings().set("CLI_AGENT.CODEX_IGNORE_USER_CONFIG", True)
-
-    def test_extra_args_are_appended_before_stdin_marker(self):
-        get_settings().set("CLI_AGENT.EXTRA_ARGS", ["--effort", "high"])
-        try:
-            argv = _codex_argv("/usr/bin/codex", None, "/tmp/out.txt")
-            assert argv[-3:] == ["--effort", "high", "-"]
-        finally:
             get_settings().set("CLI_AGENT.EXTRA_ARGS", [])
+
+
+class TestSubprocessEnvironment:
+    def test_codex_keeps_login_and_network_settings_but_drops_application_secrets(self):
+        environment = {
+            "PATH": "/usr/bin",
+            "HOME": "/var/lib/pr-agent",
+            "CODEX_HOME": "/var/lib/pr-agent/.codex",
+            "HTTPS_PROXY": "http://proxy.internal:8080",
+            "SSL_CERT_FILE": "/etc/ssl/custom.pem",
+            "GITHUB__PRIVATE_KEY": "private-key",
+            "GITHUB__WEBHOOK_SECRET": "webhook-secret",
+            "OPENAI_API_KEY": "api-key",
+            "TOKEN": "generic-token",
+            "UNRELATED": "drop-me",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            child_env = _subprocess_env("codex")
+
+        assert child_env == {
+            "PATH": "/usr/bin",
+            "HOME": "/var/lib/pr-agent",
+            "CODEX_HOME": "/var/lib/pr-agent/.codex",
+            "HTTPS_PROXY": "http://proxy.internal:8080",
+            "SSL_CERT_FILE": "/etc/ssl/custom.pem",
+        }
+
+    def test_claude_keeps_its_subscription_config_directory(self):
+        with patch.dict(os.environ, {
+            "HOME": "/var/lib/pr-agent",
+            "CLAUDE_CONFIG_DIR": "/var/lib/pr-agent/.claude",
+            "CODEX_HOME": "/should/not/pass/to/claude",
+        }, clear=True):
+            assert _subprocess_env("claude") == {
+                "HOME": "/var/lib/pr-agent",
+                "CLAUDE_CONFIG_DIR": "/var/lib/pr-agent/.claude",
+            }
+
+    def test_rejects_unknown_backend(self):
+        with pytest.raises(CliAgentConfigError, match="Unsupported CLI backend"):
+            _subprocess_env("unknown")
+
+    @pytest.mark.asyncio
+    async def test_exec_uses_sanitized_environment(self):
+        process = Mock(returncode=0)
+        process.communicate = AsyncMock(return_value=(b"ok", b""))
+        create_process = AsyncMock(return_value=process)
+        handler = CliAgentAIHandler()
+
+        with patch("pr_agent.algo.ai_handlers.cli_agent_ai_handler.asyncio.create_subprocess_exec",
+                   new=create_process), \
+             patch("pr_agent.algo.ai_handlers.cli_agent_ai_handler._subprocess_env",
+                   return_value={"HOME": "/var/lib/pr-agent"}) as environment_mock:
+            assert await handler._exec(["/usr/bin/codex"], stdin_text="review", backend="codex") == ("ok", "")
+
+        environment_mock.assert_called_once_with("codex")
+        assert create_process.call_args.kwargs["env"] == {"HOME": "/var/lib/pr-agent"}
+
+    @pytest.mark.asyncio
+    async def test_file_lock_serializes_invocations(self, tmp_path):
+        lock_path = str(tmp_path / "cli-agent.lock")
+        contender_entered = asyncio.Event()
+
+        async def contend_for_lock():
+            async with _invocation_lock():
+                contender_entered.set()
+
+        with patch("pr_agent.algo.ai_handlers.cli_agent_ai_handler._settings_value",
+                   side_effect=lambda key, default: lock_path if key == "LOCK_FILE" else default):
+            async with _invocation_lock():
+                contender = asyncio.create_task(contend_for_lock())
+                await asyncio.sleep(0.2)
+                assert not contender_entered.is_set()
+            await asyncio.wait_for(contender, timeout=1)
+
+        assert contender_entered.is_set()
 
 
 class TestParseClaudeOutput:
@@ -199,6 +289,7 @@ class TestChatCompletion:
         assert (resp, finish_reason) == ("code_suggestions: []", "stop")
         # The prompt must go over stdin, never argv: diffs blow past the argv size limit.
         assert exec_mock.call_args.kwargs["stdin_text"] == "USR"
+        assert exec_mock.call_args.kwargs["backend"] == "claude"
 
     @pytest.mark.asyncio
     async def test_codex_flattens_system_into_prompt(self):
@@ -213,6 +304,7 @@ class TestChatCompletion:
         assert (resp, finish_reason) == ("answer", "stop")
         prompt = exec_mock.call_args.kwargs["stdin_text"]
         assert prompt.startswith("SYS") and prompt.endswith("USR")
+        assert exec_mock.call_args.kwargs["backend"] == "codex"
 
     @pytest.mark.asyncio
     async def test_empty_response_raises(self):
