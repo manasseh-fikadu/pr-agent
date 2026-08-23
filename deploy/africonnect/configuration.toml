@@ -1,4 +1,5 @@
 [config]
+log_level = "INFO"
 model = "cli/codex"
 fallback_models = []
 custom_model_max_tokens = 200000
