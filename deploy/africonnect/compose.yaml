@@ -22,7 +22,8 @@ services:
       CONFIG__EXTRA_CONFIG_URL: /etc/pr-agent/africonnect.toml
       CONFIG__LOG_LEVEL: INFO
       GUNICORN_WORKERS: "2"
-      GITHUB_APP__COMMENT_COMMANDS: '["/review"]'
+      GITHUB_APP__COMMENT_COMMANDS: '["/review", "/improve"]'
+      GITHUB_APP__PR_COMMANDS: '["/review", "/improve --pr_code_suggestions.commitable_code_suggestions=true"]'
     volumes:
       - ./configuration.toml:/etc/pr-agent/africonnect.toml:ro
       - ./secrets.toml:/app/pr_agent/settings_prod/.secrets.toml:ro

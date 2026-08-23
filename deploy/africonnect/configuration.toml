@@ -12,7 +12,7 @@ lock_file = "/tmp/pr-agent-cli.lock"
 
 [github_app]
 handle_pr_actions = ["opened", "reopened", "ready_for_review"]
-pr_commands = ["/review"]
-comment_commands = ["/review"]
+pr_commands = ["/review", "/improve --pr_code_suggestions.commitable_code_suggestions=true"]
+comment_commands = ["/review", "/improve"]
 handle_push_trigger = false
 push_commands = []

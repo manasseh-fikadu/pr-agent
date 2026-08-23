@@ -4,11 +4,12 @@ This profile runs PR-Agent as a GitHub App for only
 `AfriConnectTechnologies/africonnect`, using the Codex CLI's persisted ChatGPT login.
 It does not configure an OpenAI API key.
 
-The profile runs `/review` when a pull request is opened, reopened, or marked ready for
-review. It also accepts an explicit `/review` comment in a pull request conversation.
-Mentions and other slash commands are ignored, and push-triggered reruns remain disabled.
-Two webhook workers remain available for health checks, while `cli_agent.lock_file`
-serializes Codex calls across those workers.
+The profile runs `/review` and `/improve` when a pull request is opened, reopened, or
+marked ready for review. The improve command publishes committable suggestions as inline
+comments. It also accepts explicit `/review` and `/improve` comments in a pull request
+conversation. Mentions and other slash commands are ignored, and push-triggered reruns
+remain disabled. Two webhook workers remain available for health checks, while
+`cli_agent.lock_file` serializes Codex calls across those workers.
 
 ## Security boundaries
 
@@ -113,9 +114,9 @@ Grant only these repository permissions:
 - Metadata: read-only
 
 Subscribe to the `Pull request` and `Issue comment` events. The deployment allowlist
-accepts only `/review` from pull request conversation comments. Do not enable `Pull
-request review comment` or `Push`: inline diff comments and new commits do not trigger
-reviews in this profile.
+accepts `/review` and `/improve` from pull request conversation comments. Do not enable
+`Pull request review comment` or `Push`: inline diff comments and new commits do not
+trigger reviews in this profile.
 
 Install the app with **Only select repositories**, selecting only the AfriConnect
 monorepo. Open a small test PR and confirm that one review comment appears. Then check:
