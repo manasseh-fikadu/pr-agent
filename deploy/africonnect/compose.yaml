@@ -17,6 +17,7 @@ services:
     cpus: 2.0
     mem_limit: 4g
     environment:
+      AZURE_DEVOPS_CACHE_DIR: /tmp/azure-devops-cache
       CODEX_HOME: /var/lib/pr-agent/.codex
       CONFIG__EXTRA_CONFIG_URL: /etc/pr-agent/africonnect.toml
       GUNICORN_WORKERS: "2"
