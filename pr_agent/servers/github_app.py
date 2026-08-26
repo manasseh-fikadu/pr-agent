@@ -77,6 +77,22 @@ async def get_body(request):
 _duplicate_push_triggers = DefaultDictWithTimeout(ttl=get_settings().github_app.push_trigger_pending_tasks_ttl)
 _pending_task_duplicate_push_conditions = DefaultDictWithTimeout(asyncio.locks.Condition, ttl=get_settings().github_app.push_trigger_pending_tasks_ttl)
 
+
+def _is_comment_command_allowed(comment_body: Any) -> bool:
+    allowed_commands = get_settings().get("GITHUB_APP.COMMENT_COMMANDS", [])
+    if not allowed_commands:
+        return True
+    if not isinstance(comment_body, str):
+        return False
+    command = comment_body.lstrip().split(maxsplit=1)[0].lower()
+    normalized_commands = {
+        str(allowed_command).strip().split(maxsplit=1)[0].lower()
+        for allowed_command in allowed_commands
+        if str(allowed_command).strip()
+    }
+    return command in normalized_commands
+
+
 async def handle_comments_on_pr(body: Dict[str, Any],
                                 event: str,
                                 sender: str,
@@ -95,6 +111,9 @@ async def handle_comments_on_pr(body: Dict[str, Any],
         else:
             get_logger().info("Ignoring comment not starting with /")
             return {}
+    if not _is_comment_command_allowed(comment_body):
+        get_logger().info("Ignoring comment command not enabled for this deployment")
+        return {}
     disable_eyes = False
     if "issue" in body and "pull_request" in body["issue"] and "url" in body["issue"]["pull_request"]:
         api_url = body["issue"]["pull_request"]["url"]

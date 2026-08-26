@@ -8,6 +8,7 @@ model="gpt-5.6"
 fallback_models=["gpt-5.6-terra"]
 #model_reasoning="gpt-5.6-terra" # dedicated reasoning model for self-reflection
 #model_weak="gpt-5.6-luna" # optional, a weaker model to use for some easier tasks
+ai_handler="" # "" (auto-detect from model), "litellm", "openai", "cli_agent", "langchain". A "cli/..." model auto-selects "cli_agent".
 # CLI
 git_provider="github"
 publish_output=true
@@ -275,6 +276,9 @@ pr_commands = [
     "/review",
     "/improve",
 ]
+# settings for commands received through issue_comment or pull_request_review_comment events
+# an empty list preserves the existing behavior of accepting every supported manual command
+comment_commands = []
 # settings for "pull_request" event with "synchronize" action - used to detect and handle push triggers for new commits
 handle_push_trigger = false
 push_trigger_ignore_bot_commits = true
@@ -362,6 +366,18 @@ service_callback = []
 callback_timeout_seconds = 30 # max seconds to wait for pending litellm callbacks to flush before exiting
 # model_id = "" # Optional: Custom inference profile ID for Amazon Bedrock
 cache_control_injection_points = [] # Optional: enable Anthropic prompt caching via LiteLLM, e.g. [{location = "message", role = "system"}] (https://docs.litellm.ai/docs/tutorials/prompt_caching)
+
+[cli_agent]
+# Settings for the "cli_agent" AI handler, which runs completions through a locally
+# installed coding-agent CLI instead of an HTTP API. Selected by a "cli/<backend>[/<model>]"
+# model, e.g. config.model = "cli/claude/opus" or "cli/codex/gpt-5.1-codex-max".
+# Because those names are not in MAX_TOKENS (pr_agent/algo/__init__.py), a positive
+# config.custom_model_max_tokens is required. No API key is used: the CLI's own login applies.
+claude_binary = "claude" # name on PATH, or an absolute path to the Claude Code executable
+codex_binary = "codex" # name on PATH, or an absolute path to the Codex executable
+timeout_seconds = 600 # per-call wall-clock cap; agent CLIs are slower than a raw API call
+lock_file = "" # optional cross-process file lock; set in multi-worker deployments to serialize subscription-backed calls
+unwrap_structured_output = true # recover the body of a lone yaml/json/toml fence when the model wraps it in prose
 
 [openrouter]
 # OpenRouter provider routing, reasoning control and output cap. These apply only

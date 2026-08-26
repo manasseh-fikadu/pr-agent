@@ -151,6 +151,37 @@ class TestDefaultDictWithTimeout:
 
 
 # ---------------------------------------------------------------------------
+# _is_comment_command_allowed
+# ---------------------------------------------------------------------------
+
+
+class TestIsCommentCommandAllowed:
+    def test_empty_allowlist_preserves_all_commands(self, monkeypatch):
+        settings = SimpleNamespace(get=lambda *_args, **_kwargs: [])
+        monkeypatch.setattr(github_app, "get_settings", lambda: settings)
+
+        assert github_app._is_comment_command_allowed("/improve") is True
+
+    def test_accepts_allowlisted_command_with_arguments(self, monkeypatch):
+        settings = SimpleNamespace(get=lambda *_args, **_kwargs: ["/review"])
+        monkeypatch.setattr(github_app, "get_settings", lambda: settings)
+
+        assert github_app._is_comment_command_allowed("  /REVIEW --answer=true") is True
+
+    def test_rejects_command_not_in_allowlist(self, monkeypatch):
+        settings = SimpleNamespace(get=lambda *_args, **_kwargs: ["/review"])
+        monkeypatch.setattr(github_app, "get_settings", lambda: settings)
+
+        assert github_app._is_comment_command_allowed("/improve") is False
+
+    def test_rejects_non_string_body_when_allowlist_is_set(self, monkeypatch):
+        settings = SimpleNamespace(get=lambda *_args, **_kwargs: ["/review"])
+        monkeypatch.setattr(github_app, "get_settings", lambda: settings)
+
+        assert github_app._is_comment_command_allowed(None) is False
+
+
+# ---------------------------------------------------------------------------
 # handle_line_comments
 # ---------------------------------------------------------------------------
 

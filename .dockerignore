@@ -5,3 +5,5 @@ pics/
 pr_agent.egg-info/
 build/
 **/.env
+deploy/africonnect/secrets.toml
+deploy/africonnect/state/

@@ -1,0 +1,45 @@
+services:
+  pr-agent:
+    build:
+      context: ../..
+      dockerfile: docker/Dockerfile
+      target: github_app_codex
+      args:
+        CODEX_VERSION: ${CODEX_VERSION:-0.148.0}
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    cpus: 2.0
+    mem_limit: 4g
+    environment:
+      AZURE_DEVOPS_CACHE_DIR: /tmp/azure-devops-cache
+      CODEX_HOME: /var/lib/pr-agent/.codex
+      CONFIG__EXTRA_CONFIG_URL: /etc/pr-agent/africonnect.toml
+      CONFIG__LOG_LEVEL: INFO
+      GUNICORN_WORKERS: "2"
+      GITHUB_APP__COMMENT_COMMANDS: '["/review", "/improve"]'
+      GITHUB_APP__PR_COMMANDS: '["/review", "/improve --pr_code_suggestions.commitable_code_suggestions=true"]'
+    volumes:
+      - ./configuration.toml:/etc/pr-agent/africonnect.toml:ro
+      - ./secrets.toml:/app/pr_agent/settings_prod/.secrets.toml:ro
+      - ./state/codex:/var/lib/pr-agent/.codex
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=512m
+    networks:
+      - caddy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--show-error", "http://127.0.0.1:3000/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+networks:
+  caddy:
+    external: true
+    name: ${CADDY_NETWORK:-buzz-prod_buzz-net}
